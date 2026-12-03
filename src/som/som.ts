@@ -22,7 +22,7 @@ export interface PreferenciasSom {
   /** 0 a 1. */
   volume: number;
   mudo: boolean;
-  /** Só os efeitos, sem o ambiente dos lugares. */
+  /** Só os efeitos, sem a música. */
   soEfeitos: boolean;
 }
 
@@ -63,7 +63,6 @@ let ruidoMarrom: AudioBuffer | null = null;
 let iniciado = false;
 /** Ato do lugar pedido (null: tela sem ambiente). Guardado mesmo antes de o som destravar. */
 let atoPedido: number | null = null;
-let ambienteAtual: { ato: number; parar: () => void } | null = null;
 const ultimoToque = new Map<Efeito, number>();
 
 const temWebAudio = () => typeof window !== 'undefined' && typeof (window.AudioContext ?? (window as unknown as { webkitAudioContext?: unknown }).webkitAudioContext) === 'function';
@@ -75,7 +74,7 @@ export function iniciarSom(): void {
   if (iniciado || !temWebAudio()) return;
   iniciado = true;
   // para conferir no console do navegador: __c8som.estado()
-  (window as unknown as { __c8som: unknown }).__c8som = { estado: estadoDoSom, preferencias: preferenciasSom, ambiente: () => ambienteAtual?.ato ?? null, tocar, lugar: ambiente };
+  (window as unknown as { __c8som: unknown }).__c8som = { estado: estadoDoSom, preferencias: preferenciasSom, musica: () => musicaAtual?.arquivo ?? null, tocar, lugar: ambiente };
   const destravar = () => {
     criarContexto();
     if (ctx && pref.mudo && ctx.state === 'running') void ctx.suspend().catch(() => {});
@@ -97,6 +96,7 @@ export function iniciarSom(): void {
     if (!ctx) return;
     if (document.hidden) void ctx.suspend().catch(() => {});
     else if (!pref.mudo) void ctx.resume().catch(() => {});
+    musicaNaAba(document.hidden);
   });
 }
 
@@ -123,7 +123,7 @@ function criarContexto() {
   busEfeitos.gain.value = 0.9;
   busEfeitos.connect(mestre);
   busAmbiente = ctx.createGain();
-  busAmbiente.gain.value = 0.32;
+  busAmbiente.gain.value = 0.5;
   busAmbiente.connect(mestre);
   // três ruídos de 3 s, feitos uma vez só (cerca de 1,7 MB no total), reaproveitados por todos os sons
   ruidoBranco = fazerRuido('branco');
@@ -409,247 +409,75 @@ export function somDosComandos(feito: { comando: string; saida: string[] }[]): v
   }
 }
 
-/* ---------- Ambiente por lugar ---------- */
+/* ---------- Música por lugar ---------- */
 
-/** Pede o ambiente do lugar do ato (null desliga). Troca com fade cruzado. */
+// Músicas CC0 do OpenGameArt (créditos no README), uma por ato e uma para a capa e o mapa.
+const MUSICAS = ['ato0.ogg', 'ato1.ogg', 'ato2.mp3', 'ato3.mp3', 'ato4.ogg', 'ato5.mp3', 'ato6.mp3', 'ato7.ogg'];
+const CAPA = 'capa.mp3';
+let tocaOgg: boolean | null = null;
+
+/** Arquivo da música do ato (null: capa e mapa). Navegador sem Ogg Vorbis fica com a música da capa. */
+function arquivoMusica(ato: number | null): string {
+  const f = ato === null ? CAPA : (MUSICAS[Math.max(0, Math.min(7, ato | 0))] ?? CAPA);
+  if (f.endsWith('.ogg')) {
+    tocaOgg ??= typeof Audio !== 'undefined' && new Audio().canPlayType('audio/ogg; codecs="vorbis"') !== '';
+    if (!tocaOgg) return CAPA;
+  }
+  return f;
+}
+
+let musicaAtual: { arquivo: string; el: HTMLAudioElement; parar: () => void } | null = null;
+
+/** Pede a música do lugar do ato (null: a da capa e do mapa). Troca com fade cruzado. */
 export function ambiente(ato: number | null): void {
   atoPedido = ato;
   aplicarAmbiente();
 }
 
 function aplicarAmbiente() {
-  const quer = pref.mudo || pref.soEfeitos ? null : atoPedido;
+  const quer = pref.mudo || pref.soEfeitos ? null : arquivoMusica(atoPedido);
   if (!ctx || !busAmbiente) return;
-  if (ambienteAtual && ambienteAtual.ato === quer) return;
-  ambienteAtual?.parar();
-  ambienteAtual = null;
+  if (musicaAtual && musicaAtual.arquivo === quer) return;
+  musicaAtual?.parar();
+  musicaAtual = null;
   if (quer === null) return;
-  const ato = Math.max(0, Math.min(7, quer | 0));
   try {
-    ambienteAtual = { ato: quer, parar: montarAmbiente(ato) };
+    musicaAtual = tocarMusica(quer);
   } catch {
-    ambienteAtual = null;
+    musicaAtual = null;
   }
 }
 
-/** Um lugar montado: tudo que liga nele, para desligar de uma vez. */
-class Cena {
-  readonly saida: GainNode;
-  private fontes: AudioScheduledSourceNode[] = [];
-  private timers: number[] = [];
-  private vivo = true;
-
-  constructor() {
-    const c = ctx!;
-    this.saida = c.createGain();
-    this.saida.gain.setValueAtTime(0.0001, c.currentTime);
-    this.saida.gain.linearRampToValueAtTime(1, c.currentTime + 2.5);
-    this.saida.connect(busAmbiente!);
-  }
-
-  /** Ruído contínuo filtrado, com laço de 3 s começando num ponto ao acaso. */
-  ruido(cor: 'branco' | 'rosa' | 'marrom', tipo: BiquadFilterType, freq: number, q: number, ganho: number, pan = 0): { filtro: BiquadFilterNode; ganho: GainNode } {
-    const c = ctx!;
-    const src = c.createBufferSource();
-    src.buffer = cor === 'rosa' ? ruidoRosa : cor === 'marrom' ? ruidoMarrom : ruidoBranco;
-    src.loop = true;
-    src.playbackRate.value = variar(1, 0.04);
-    const f = c.createBiquadFilter();
-    f.type = tipo;
-    f.frequency.value = freq;
-    f.Q.value = q;
-    const g = c.createGain();
-    g.gain.value = ganho;
-    src.connect(f).connect(g).connect(saidaCom(pan, this.saida));
-    src.start(c.currentTime, Math.random() * 2.9);
-    this.fontes.push(src);
-    return { filtro: f, ganho: g };
-  }
-
-  /** Tom contínuo (zumbido de rede elétrica, motor). */
-  tom(freq: number, tipo: OscillatorType, ganho: number, passaBaixa?: number): { osc: OscillatorNode; ganho: GainNode } {
-    const c = ctx!;
-    const o = c.createOscillator();
-    o.type = tipo;
-    o.frequency.value = freq;
-    const g = c.createGain();
-    g.gain.value = ganho;
-    let no: AudioNode = o;
-    if (passaBaixa) {
-      const f = c.createBiquadFilter();
-      f.type = 'lowpass';
-      f.frequency.value = passaBaixa;
-      o.connect(f);
-      no = f;
-    }
-    no.connect(g).connect(this.saida);
-    o.start();
-    this.fontes.push(o);
-    return { osc: o, ganho: g };
-  }
-
-  /** Oscilador lento que balança um parâmetro (pá de ventilador, ronco irregular). */
-  lfo(param: AudioParam, hz: number, profundidade: number, tipo: OscillatorType = 'sine') {
-    const c = ctx!;
-    const o = c.createOscillator();
-    o.type = tipo;
-    o.frequency.value = hz;
-    const g = c.createGain();
-    g.gain.value = profundidade;
-    o.connect(g).connect(param);
-    o.start();
-    this.fontes.push(o);
-  }
-
-  /** Faz o parâmetro vagar entre min e max, devagar, em intervalos ao acaso: nunca repete igual. */
-  vagar(param: AudioParam, min: number, max: number, cadaMin: number, cadaMax: number) {
-    this.repetir(cadaMin, cadaMax, (t) => param.setTargetAtTime(min + Math.random() * (max - min), t, (cadaMin + cadaMax) / 6));
-  }
-
-  /** Agenda um evento solto em intervalos ao acaso (em segundos). */
-  repetir(min: number, max: number, fn: (t: number) => void) {
-    const passo = () => {
-      if (!this.vivo) return;
-      // aba escondida ou mudo: não acumula eventos para tocar todos juntos na volta
-      if (ctx && ctx.state === 'running') {
-        try {
-          fn(ctx.currentTime + 0.02);
-        } catch {
-          /* segue */
-        }
-      }
-      this.timers.push(window.setTimeout(passo, (min + Math.random() * (max - min)) * 1000));
-      if (this.timers.length > 32) this.timers.splice(0, 16);
-    };
-    this.timers.push(window.setTimeout(passo, (min + Math.random() * (max - min)) * 1000));
-  }
-
-  parar = () => {
-    if (!this.vivo) return;
-    this.vivo = false;
-    for (const id of this.timers) clearTimeout(id);
-    this.timers = [];
-    const c = ctx!;
-    const t = c.currentTime;
-    this.saida.gain.cancelScheduledValues(t);
-    this.saida.gain.setValueAtTime(Math.max(0.0001, this.saida.gain.value), t);
-    this.saida.gain.exponentialRampToValueAtTime(0.0001, t + 1.2);
-    for (const f of this.fontes) {
-      try {
-        f.stop(t + 1.3);
-      } catch {
-        /* já parada */
-      }
-    }
-    const saida = this.saida;
-    setTimeout(() => saida.disconnect(), 1500);
-    this.fontes = [];
+function tocarMusica(arquivo: string): { arquivo: string; el: HTMLAudioElement; parar: () => void } {
+  const c = ctx!;
+  const el = new Audio(`${import.meta.env.BASE_URL}musica/${arquivo}`);
+  el.loop = true;
+  el.preload = 'auto';
+  const fonte = c.createMediaElementSource(el);
+  const g = c.createGain();
+  g.gain.value = 0;
+  fonte.connect(g).connect(busAmbiente!);
+  g.gain.setTargetAtTime(1, c.currentTime, 0.6);
+  if (!document.hidden) void el.play().catch(() => {});
+  return {
+    arquivo,
+    el,
+    parar: () => {
+      g.gain.cancelScheduledValues(c.currentTime);
+      g.gain.setTargetAtTime(0, c.currentTime, 0.35);
+      setTimeout(() => {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+        g.disconnect();
+      }, 1600);
+    },
   };
 }
 
-function montarAmbiente(ato: number): () => void {
-  const cena = new Cena();
-  const s = cena.saida;
-  switch (ato) {
-    case 0: {
-      // galpão: reator de lâmpada fluorescente (rede de 60 Hz zumbe em 120 Hz) e a ventoinha do rack
-      const hum = cena.tom(120, 'sawtooth', 0.018, 380);
-      cena.tom(240, 'sine', 0.006);
-      cena.vagar(hum.ganho.gain, 0.012, 0.022, 4, 9);
-      const vent = cena.ruido('rosa', 'bandpass', 900, 0.8, 0.22);
-      cena.lfo(vent.ganho.gain, 0.37, 0.03);
-      cena.ruido('marrom', 'lowpass', 300, 0.7, 0.35);
-      // de vez em quando a lâmpada falha e o zumbido treme
-      cena.repetir(14, 35, (t) => {
-        const g = hum.ganho.gain;
-        for (let i = 0; i < 4; i++) g.setValueAtTime(i % 2 ? 0.03 : 0.006, t + i * 0.06);
-        g.setTargetAtTime(0.018, t + 0.3, 0.1);
-      });
-      break;
-    }
-    case 1: {
-      // rua à noite: vento que muda de força e grilos espalhados
-      const vento = cena.ruido('rosa', 'lowpass', 500, 0.6, 0.5);
-      cena.vagar(vento.filtro.frequency, 250, 900, 3, 7);
-      cena.vagar(vento.ganho.gain, 0.2, 0.6, 3, 8);
-      for (const [hz, pan] of [[4300, -0.6], [4700, 0.5], [5100, 0.1]] as const) {
-        cena.repetir(0.8, 3.2, (t) => {
-          // um cricrilar: 3 a 5 pulsos de 20 ms, como a asa raspando (aprox.)
-          const n = 3 + Math.floor(Math.random() * 3);
-          for (let i = 0; i < n; i++) tom(variar(hz, 0.01), t + i * 0.045, 0.025, { ganho: 0.012, pan, destino: s });
-        });
-      }
-      break;
-    }
-    case 2: {
-      // central telefônica velha: ventilador que balança e relés de passo contando pulsos
-      const vent = cena.ruido('marrom', 'lowpass', 520, 0.8, 0.5);
-      cena.lfo(vent.ganho.gain, 1.7, 0.12);
-      const motor = cena.tom(92, 'triangle', 0.01, 300);
-      cena.lfo(motor.ganho.gain, 1.7, 0.006);
-      cena.repetir(2.5, 8, (t) => {
-        // discagem decádica: 10 pulsos por segundo, como o seletor de passo recebe (aprox.)
-        const n = Math.random() < 0.4 ? 1 : 2 + Math.floor(Math.random() * 7);
-        const pan = Math.random() * 1.4 - 0.7;
-        for (let i = 0; i < n; i++) {
-          ruido(t + i * 0.1, 0.012, { freq: variar(2200, 0.1), q: 3, ganho: 0.05, pan, destino: s });
-          tom(140, t + i * 0.1, 0.03, { ganho: 0.015, pan, destino: s });
-        }
-      });
-      break;
-    }
-    case 3: {
-      // escola: ventilador de teto girando e o pátio lá longe, sem nenhuma voz que se entenda
-      const teto = cena.ruido('rosa', 'bandpass', 380, 0.7, 0.3);
-      cena.lfo(teto.ganho.gain, 1.05, 0.09);
-      const patio = cena.ruido('rosa', 'bandpass', 900, 1.4, 0.06);
-      cena.vagar(patio.ganho.gain, 0.02, 0.1, 3, 7);
-      cena.vagar(patio.filtro.frequency, 700, 1200, 2, 5);
-      // bola quicando ao longe, às vezes duas ou três vezes
-      cena.repetir(6, 16, (t) => {
-        const n = 1 + Math.floor(Math.random() * 3);
-        for (let i = 0; i < n; i++) tom(160, t + i * 0.42, 0.09, { ate: 90, ganho: 0.03 * (1 - i * 0.25), passaBaixa: 600, destino: s });
-      });
-      break;
-    }
-    case 4:
-    case 5: {
-      // data center e sala dos servidores: ar-condicionado de precisão e o coro de ventoinhas
-      const sala = ato === 5;
-      cena.ruido('marrom', 'lowpass', sala ? 380 : 300, 0.7, 0.55);
-      const fans = cena.ruido('rosa', 'bandpass', sala ? 2400 : 1800, 0.5, sala ? 0.14 : 0.1, -0.2);
-      cena.ruido('rosa', 'bandpass', sala ? 3100 : 2600, 0.6, 0.05, 0.3);
-      cena.vagar(fans.ganho.gain, sala ? 0.11 : 0.08, sala ? 0.16 : 0.12, 6, 14);
-      cena.tom(180, 'sine', 0.004);
-      // um bipe de equipamento distante, raro
-      cena.repetir(25, 60, (t) => tom(sala ? 1800 : 2100, t, 0.06, { ganho: 0.006, pan: Math.random() - 0.5, destino: s }));
-      break;
-    }
-    case 6: {
-      // estádio vazio na cabine, torcida ao longe atrás do vidro: ruído em três formantes que vagam (sem voz)
-      for (const [hz, q, g] of [[420, 3, 0.14], [1100, 4, 0.08], [2300, 5, 0.03]] as const) {
-        const f = cena.ruido('rosa', 'bandpass', hz, q, g, Math.random() * 0.6 - 0.3);
-        cena.vagar(f.filtro.frequency, hz * 0.85, hz * 1.15, 0.6, 1.6);
-        cena.vagar(f.ganho.gain, g * 0.5, g * 1.2, 1, 3);
-      }
-      cena.ruido('marrom', 'lowpass', 200, 0.7, 0.2);
-      // às vezes a arquibancada se levanta: uma onda que sobe e desce
-      cena.repetir(18, 45, (t) => {
-        s.gain.setTargetAtTime(1.9, t, 0.8);
-        s.gain.setTargetAtTime(1, t + 2.5, 1.2);
-      });
-      break;
-    }
-    default: {
-      // centro de operações: quase silêncio, ar-condicionado e um grave tenso que respira
-      cena.ruido('marrom', 'lowpass', 350, 0.7, 0.4);
-      const g1 = cena.tom(55, 'sine', 0.02);
-      const g2 = cena.tom(82.4, 'sine', 0.008);
-      cena.vagar(g1.ganho.gain, 0.008, 0.025, 6, 12);
-      cena.vagar(g2.ganho.gain, 0.002, 0.01, 7, 14);
-      cena.repetir(30, 70, (t) => tom(1320, t, 0.25, { ganho: 0.006, destino: s }));
-      break;
-    }
-  }
-  return cena.parar;
+/** A aba sumiu ou voltou: pausa e retoma a música junto com o contexto. */
+function musicaNaAba(escondida: boolean) {
+  if (!musicaAtual) return;
+  if (escondida) musicaAtual.el.pause();
+  else if (!pref.mudo) void musicaAtual.el.play().catch(() => {});
 }

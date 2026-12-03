@@ -27,6 +27,16 @@ TypeScript, Vite e Three.js, publicado no GitHub Pages.
 ## Créditos
 
 - Móveis, objetos e texturas dos lugares em 3D (galpão, rua, central telefônica, escola, data center, sala dos servidores, cabine do estádio e centro de operações): [Poly Haven](https://polyhaven.com/), licença [CC0](https://polyhaven.com/license), convertidos para GLB com Draco e texturas WebP. Ficam em `public/ambiente`.
-- Som: todo sintetizado no navegador com a Web Audio API (osciladores, ruído filtrado e envelopes), em `src/som`. Não há arquivo de áudio de terceiros. O botão no canto de baixo à direita liga e desliga, ajusta o volume e tem o modo só efeitos.
+- Efeitos sonoros: sintetizados no navegador com a Web Audio API (osciladores, ruído filtrado e envelopes), em `src/som`. O botão no canto de baixo à direita liga e desliga, ajusta o volume e tem o modo só efeitos, sem música.
+- Músicas, todas com licença CC0, do [OpenGameArt](https://opengameart.org/), em `public/musica`:
+  - capa e mapa: Party Sector, de Joth;
+  - ato 0: Chill lofi inspired (loop edit), de omfgdude, com o loop de qubodup;
+  - ato 1: Midnight Drive, de congusbongus;
+  - ato 2: Bossa Nova (8bit Bossa), de Joth;
+  - ato 3: Sunflower Valley, de isaiah658;
+  - ato 4: Robotic City, de section31;
+  - ato 5: Contemplation, de Joth;
+  - ato 6: Fever Stadium, de MintoDog;
+  - ato 7: Loop: Anticipation, de yd.
 
 Powered by Mariana BS.

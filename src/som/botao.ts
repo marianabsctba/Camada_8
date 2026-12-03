@@ -38,7 +38,7 @@ export function montarBotaoSom(): void {
   painel.innerHTML = `<strong>Som</strong>
     <label><input type="checkbox" data-c="mudo"> Mudo</label>
     <label>Volume <input type="range" min="0" max="100" step="5" data-c="volume" aria-label="Volume"></label>
-    <label><input type="checkbox" data-c="soEfeitos"> Só efeitos (sem o som do lugar)</label>`;
+    <label><input type="checkbox" data-c="soEfeitos"> Só efeitos (sem música)</label>`;
   const mudo = painel.querySelector<HTMLInputElement>('[data-c=mudo]')!;
   const volume = painel.querySelector<HTMLInputElement>('[data-c=volume]')!;
   const so = painel.querySelector<HTMLInputElement>('[data-c=soEfeitos]')!;
